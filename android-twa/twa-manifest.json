@@ -1,0 +1,38 @@
+{
+  "packageId": "com.thavionai.narrato",
+  "host": "narrato-tau.vercel.app",
+  "name": "Narrato",
+  "launcherName": "Narrato",
+  "display": "standalone",
+  "themeColor": "#0F1117",
+  "navigationColor": "#0F1117",
+  "navigationColorDark": "#0F1117",
+  "navigationDividerColor": "#0F1117",
+  "navigationDividerColorDark": "#0F1117",
+  "backgroundColor": "#0F1117",
+  "enableNotifications": false,
+  "startUrl": "/",
+  "iconUrl": "https://narrato-tau.vercel.app/icon-512.png",
+  "maskableIconUrl": "https://narrato-tau.vercel.app/icon-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "narrato"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://narrato-tau.vercel.app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "orientation": "default",
+  "fingerprints": [],
+  "minSdkVersion": 21,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://narrato-tau.vercel.app/"
+}

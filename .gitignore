@@ -14,3 +14,12 @@ next-env.d.ts
 .DS_Store
 *.log
 .env*
+
+# packaging
+desktop/dist/
+desktop/node_modules/
+android-twa/*.keystore
+android-twa/app/
+android-twa/build/
+ios/App/App/public/
+ios/DerivedData/
