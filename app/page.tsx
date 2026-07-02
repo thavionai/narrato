@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { kvGet, kvSet } from '@/lib/storage';
 import { splitSentences, summarize } from '@/lib/summarize';
 import { itemsToLines } from '@/lib/pdf-text';
 import { segmentLine } from '@/lib/dialogue';
@@ -115,6 +116,8 @@ interface HistoryEntry {
   srcLang?: string;
   dstLang?: string;
   segments?: { src: string; dst: string }[];
+  /** EPUB chapter markers (line index relative to body + title). */
+  chapters?: { line: number; title: string }[];
 }
 
 const HISTORY_ICONS: Record<HistoryEntry['kind'], string> = {
@@ -124,10 +127,84 @@ const HISTORY_ICONS: Record<HistoryEntry['kind'], string> = {
   translation: '🎤',
 };
 
-const HISTORY_KEY = 'vr-history';
+// The Stories tab shows uploaded books AND pasted text.
+const historyKindMatches = (tab: HistoryEntry['kind'], kind: HistoryEntry['kind']) =>
+  tab === 'pdf' ? kind === 'pdf' || kind === 'text' : kind === tab;
+
+const HISTORY_KEY = 'vr-history'; // legacy localStorage key (migrated to IndexedDB)
 const HISTORY_MAX = 50;
-// PDFs above this extracted size are listed in history without their text.
-const HISTORY_MAX_PDF_CHARS = 500_000;
+// Documents above this extracted size are listed in history without their
+// text. IndexedDB allows hundreds of MB, so whole books fit.
+const HISTORY_MAX_PDF_CHARS = 5_000_000;
+const SETTINGS_KEY = 'narrato-settings';
+
+// Tesseract OCR language packs (downloaded on demand, run on-device).
+const OCR_LANGS: [string, string][] = [
+  ['eng', 'English'],
+  ['spa', 'Spanish'],
+  ['fra', 'French'],
+  ['deu', 'German'],
+  ['ita', 'Italian'],
+  ['por', 'Portuguese'],
+  ['nld', 'Dutch'],
+  ['pol', 'Polish'],
+  ['rus', 'Russian'],
+  ['ukr', 'Ukrainian'],
+  ['tur', 'Turkish'],
+  ['ara', 'Arabic'],
+  ['hin', 'Hindi'],
+  ['ben', 'Bengali'],
+  ['tel', 'Telugu'],
+  ['tam', 'Tamil'],
+  ['kan', 'Kannada'],
+  ['mal', 'Malayalam'],
+  ['chi_sim', 'Chinese (Simplified)'],
+  ['chi_tra', 'Chinese (Traditional)'],
+  ['jpn', 'Japanese'],
+  ['kor', 'Korean'],
+  ['vie', 'Vietnamese'],
+  ['tha', 'Thai'],
+];
+
+// Memoized line: word-boundary (karaoke) updates re-render only the current
+// line instead of the whole visible list — matters on low-end phones.
+const Line = memo(function Line({
+  text,
+  idx,
+  isCurrent,
+  isMatch,
+  karaoke,
+  onLineClick,
+  lineRef,
+}: {
+  text: string;
+  idx: number;
+  isCurrent: boolean;
+  isMatch: boolean;
+  karaoke: { start: number; end: number } | null;
+  onLineClick: (i: number) => void;
+  lineRef?: Ref<HTMLParagraphElement>;
+}) {
+  return (
+    <p
+      id={`line-${idx}`}
+      ref={lineRef}
+      className={`line${isCurrent ? ' current' : ''}${isMatch ? ' match' : ''}`}
+      onClick={() => onLineClick(idx)}
+      title="Click to read from here"
+    >
+      {karaoke ? (
+        <>
+          {text.slice(0, karaoke.start)}
+          <mark className="word">{text.slice(karaoke.start, karaoke.end)}</mark>
+          {text.slice(karaoke.end)}
+        </>
+      ) : (
+        text
+      )}
+    </p>
+  );
+});
 
 // Rank device voices by quality: neural ("Natural" in Edge), then Apple
 // Premium/Enhanced (free downloads in Accessibility settings), then the rest.
@@ -168,6 +245,7 @@ export default function Home() {
   const sleepUntilRef = useRef<number | null>(null);
   const [pasteText, setPasteText] = useState('');
   const [ocrFile, setOcrFile] = useState<File | null>(null);
+  const [ocrLang, setOcrLang] = useState('eng');
   const [supportType, setSupportType] = useState<'issue' | 'feature'>('issue');
   const [supportMsg, setSupportMsg] = useState('');
 
@@ -695,13 +773,59 @@ export default function Home() {
     }
   };
 
+  // History lives in IndexedDB (hundreds of MB — whole books fit offline).
+  // One-time migration from the legacy localStorage store.
+  useEffect(() => {
+    (async () => {
+      const fromDb = await kvGet<HistoryEntry[]>('history');
+      let entries = fromDb ?? [];
+      if (!entries.length) {
+        try {
+          entries = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]');
+          if (entries.length && (await kvSet('history', entries))) {
+            localStorage.removeItem(HISTORY_KEY); // frees the 5MB quota
+          }
+        } catch {
+          // Corrupt legacy store — start fresh.
+        }
+      }
+      if (!entries.length) return;
+      // Merge in case the user acted before this async load finished.
+      setHistory((prev) => [
+        ...prev,
+        ...entries.filter((e) => !prev.some((p) => p.id === e.id)),
+      ]);
+    })();
+  }, []);
+
+  // Persist player settings across sessions.
+  const settingsLoadedRef = useRef(false);
+  const savedVoiceRef = useRef('');
   useEffect(() => {
     try {
-      setHistory(JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]'));
+      const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
+      if (typeof s.rate === 'number') setRate(s.rate);
+      if (typeof s.pitch === 'number') setPitch(s.pitch);
+      if (typeof s.volume === 'number') setVolume(s.volume);
+      if (typeof s.storyMode === 'boolean') setStoryMode(s.storyMode);
+      if (typeof s.voiceURI === 'string') savedVoiceRef.current = s.voiceURI;
     } catch {
-      // Corrupt store — start fresh.
+      // Corrupt settings — use defaults.
     }
+    settingsLoadedRef.current = true;
   }, []);
+
+  useEffect(() => {
+    if (!settingsLoadedRef.current) return;
+    try {
+      localStorage.setItem(
+        SETTINGS_KEY,
+        JSON.stringify({ voiceURI, rate, pitch, volume, storyMode }),
+      );
+    } catch {
+      // Storage full — settings just won't persist.
+    }
+  }, [voiceURI, rate, pitch, volume, storyMode]);
 
   // Offline shell: installed PWA opens and reads stored documents offline.
   useEffect(() => {
@@ -710,20 +834,46 @@ export default function Home() {
     }
   }, []);
 
-  const persistHistory = (entries: HistoryEntry[]): HistoryEntry[] => {
-    try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(entries));
-      return entries;
-    } catch {
-      // Quota exceeded — drop stored PDF text, keep the metadata.
-      const slim = entries.map((h) => ({ ...h, lines: undefined }));
-      try {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(slim));
-      } catch {
-        // Still too big; history just won't survive a reload.
-      }
-      return slim;
+  // PWA share target: Share → Narrato from any app lands here with
+  // ?url=/?text=/?title= — load the shared link or text immediately.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sharedUrl = params.get('url') ?? '';
+    const sharedText = params.get('text') ?? '';
+    const sharedTitle = params.get('title') ?? '';
+    if (!sharedUrl && !sharedText && !sharedTitle) return;
+    window.history.replaceState({}, '', '/');
+    // Android often puts the link in `text` instead of `url`.
+    const link = sharedUrl || sharedText.match(/https?:\/\/\S+/)?.[0];
+    if (link) {
+      setMode('website');
+      setUrl(link);
+      loadWebsite(link);
+    } else {
+      const body = [sharedTitle, sharedText].filter(Boolean).join('\n');
+      setMode('text');
+      setPasteText(body);
+      resetDocument();
+      finishTextDocument(
+        sharedTitle || splitSentences(body)[0]?.slice(0, 60) || 'Shared text',
+        body,
+        'text',
+      );
     }
+    // Loader callbacks are declared later in the component; deps would hit
+    // the TDZ at render time, and this intentionally runs once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const persistHistory = (entries: HistoryEntry[]): HistoryEntry[] => {
+    // Fire-and-forget IndexedDB write; if even that fails, retry without
+    // the stored document text so the metadata at least survives.
+    void kvSet('history', entries).then((ok) => {
+      if (!ok) {
+        void kvSet('history', entries.map((h) => ({ ...h, lines: undefined })));
+      }
+    });
+    return entries;
   };
 
   const addHistory = useCallback((e: Omit<HistoryEntry, 'id' | 'date'>) => {
@@ -800,7 +950,9 @@ export default function Home() {
       );
       if (v.length) {
         setVoices(v);
-        setVoiceURI((prev) => prev || v[0].voiceURI);
+        // Prefer the user's saved voice if it still exists on this device.
+        const saved = v.find((x) => x.voiceURI === savedVoiceRef.current);
+        setVoiceURI((prev) => prev || saved?.voiceURI || v[0].voiceURI);
       }
     };
     load();
@@ -1160,7 +1312,7 @@ export default function Home() {
         import.meta.url,
       ).toString();
       const { createWorker } = await import('tesseract.js');
-      const worker = await createWorker('eng');
+      const worker = await createWorker(ocrLang);
       const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
       let text = '';
       for (let p = 1; p <= doc.numPages; p++) {
@@ -1184,7 +1336,7 @@ export default function Home() {
     } finally {
       setLoading(false);
     }
-  }, [ocrFile, finishTextDocument]);
+  }, [ocrFile, ocrLang, finishTextDocument]);
 
   const loadEpub = useCallback(
     async (file: File) => {
@@ -1215,6 +1367,7 @@ export default function Home() {
           title: book.title,
           summaryCount: summary.length,
           lines: fullText.length <= HISTORY_MAX_PDF_CHARS ? allLines : undefined,
+          chapters: marks,
         });
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Could not read that EPUB');
@@ -1296,6 +1449,7 @@ export default function Home() {
         setTitle(h.title);
         setSummaryCount(h.summaryCount ?? 0);
         setLines(h.lines);
+        setChapters(h.chapters ?? []);
         if (h.position && h.position > 0 && h.position < h.lines.length) {
           setResumeAt(h.position);
         }
@@ -1323,30 +1477,19 @@ export default function Home() {
 
   const renderLine = (text: string, globalIdx: number) => {
     const isCurrent = globalIdx === current;
-    // Karaoke: highlight the word being spoken inside the current line.
-    const karaoke =
-      isCurrent && wordRange && wordRange.end <= text.length ? wordRange : null;
     return (
-      <p
+      <Line
         key={globalIdx}
-        id={`line-${globalIdx}`}
-        ref={isCurrent ? currentLineEl : undefined}
-        className={`line${isCurrent ? ' current' : ''}${
-          matchSet.has(globalIdx) ? ' match' : ''
-        }`}
-        onClick={() => speakFrom(globalIdx)}
-        title="Click to read from here"
-      >
-        {karaoke ? (
-          <>
-            {text.slice(0, karaoke.start)}
-            <mark className="word">{text.slice(karaoke.start, karaoke.end)}</mark>
-            {text.slice(karaoke.end)}
-          </>
-        ) : (
-          text
-        )}
-      </p>
+        text={text}
+        idx={globalIdx}
+        isCurrent={isCurrent}
+        isMatch={matchSet.has(globalIdx)}
+        karaoke={
+          isCurrent && wordRange && wordRange.end <= text.length ? wordRange : null
+        }
+        onLineClick={speakFrom}
+        lineRef={isCurrent ? currentLineEl : undefined}
+      />
     );
   };
 
@@ -1689,11 +1832,11 @@ export default function Home() {
                 className={`history-tab${historyKind === kind ? ' active' : ''}`}
                 onClick={() => setHistoryKind(kind)}
               >
-                {label} ({history.filter((h) => h.kind === kind).length})
+                {label} ({history.filter((h) => historyKindMatches(kind, h.kind)).length})
               </button>
             ))}
           </div>
-          {history.filter((h) => h.kind === historyKind).length === 0 ? (
+          {history.filter((h) => historyKindMatches(historyKind, h.kind)).length === 0 ? (
             <p className="hint">
               {historyKind === 'website' &&
                 'No websites yet — read one and it will show up here.'}
@@ -1714,7 +1857,7 @@ export default function Home() {
                 />
               </div>
               {history
-                .filter((h) => h.kind === historyKind)
+                .filter((h) => historyKindMatches(historyKind, h.kind))
                 .filter((h) => {
                   const q = historyQuery.trim().toLowerCase();
                   if (!q) return true;
@@ -1811,9 +1954,21 @@ export default function Home() {
             }}
           />
           {ocrFile && !loading && (
-            <button className="primary ocr-btn" onClick={runOcr}>
-              🔍 Run free on-device OCR on “{ocrFile.name}”
-            </button>
+            <div className="ocr-row">
+              <label className="hint">
+                Document language{' '}
+                <select value={ocrLang} onChange={(e) => setOcrLang(e.target.value)}>
+                  {OCR_LANGS.map(([code, label]) => (
+                    <option key={code} value={code}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button className="primary ocr-btn" onClick={runOcr}>
+                🔍 Run free on-device OCR on “{ocrFile.name}”
+              </button>
+            </div>
           )}
         </>
       )}

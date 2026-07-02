@@ -4,6 +4,15 @@
   "description": "Narrato reads websites, books, and text aloud — and live-translates 50 languages",
   "start_url": "/",
   "display": "standalone",
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
   "background_color": "#0f1117",
   "theme_color": "#0f1117",
   "icons": [

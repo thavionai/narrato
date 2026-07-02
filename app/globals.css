@@ -877,10 +877,25 @@ button.primary:disabled {
   align-self: flex-start;
 }
 
+.ocr-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.ocr-row select {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin-left: 6px;
+}
+
 .ocr-btn {
   display: block;
   width: 100%;
-  margin-bottom: 16px;
 }
 
 /* ---------- support ---------- */
